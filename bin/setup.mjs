@@ -102,6 +102,12 @@ export function buildHooksEntry(tier, kitRoot = KIT_ROOT) {
 
   const entry = {
     SessionStart: [cmd('SessionStart')],
+    PreToolUse: [
+      {
+        matcher: 'read_file',
+        hooks: [cmd('PreToolUse')],
+      },
+    ],
     PostToolUse: [
       {
         matcher: 'read_file|write_file|edit_file|run_command',
@@ -112,12 +118,6 @@ export function buildHooksEntry(tier, kitRoot = KIT_ROOT) {
   };
 
   if (tier >= 2) {
-    entry.PreToolUse = [
-      {
-        matcher: 'read_file',
-        hooks: [cmd('PreToolUse')],
-      },
-    ];
     entry.Stop = [cmd('Stop')];
   }
 
@@ -138,6 +138,8 @@ export function installKit({
   const targets = resolveTargets({ scope, workspaceDir, homeDir });
   const sourceRulePath = join(kitRoot, 'policy', 'rules', RULE_FILENAME);
   const ruleContent = readFileSync(sourceRulePath, 'utf8');
+  // Zero-Tax Short Mode (v2.0): only install always_on rule for Tier 0 legacy fallback
+  const installRule = tier <= 0;
 
   let existingHooks = {};
   let hadExistingHooks = existsSync(targets.hooksPath);
@@ -158,15 +160,15 @@ export function installKit({
     : null;
 
   const manifest = {
-    schemaVersion: 1,
-    kitVersion: '1.0.0',
+    schemaVersion: 2,
+    kitVersion: '2.0.0',
     installedAt: new Date().toISOString(),
     scope,
     tier,
     kitRoot: kitRoot.replace(/\\/g, '/'),
     hooksKey: HOOK_KEY,
     hooksPath: targets.hooksPath,
-    rulePath: targets.rulePath,
+    rulePath: installRule ? targets.rulePath : null,
     hooksBackupPath: backupPath,
     hadExistingHooks,
     detectedSurfaces: Object.fromEntries(
@@ -175,7 +177,11 @@ export function installKit({
   };
 
   if (!dryRun) {
-    writeUtf8NoBom(targets.rulePath, ruleContent);
+    if (installRule) {
+      writeUtf8NoBom(targets.rulePath, ruleContent);
+    } else if (existsSync(targets.rulePath)) {
+      unlinkSync(targets.rulePath);
+    }
     if (hooksEntry) {
       if (backupPath) {
         mkdirSync(dirname(backupPath), { recursive: true });

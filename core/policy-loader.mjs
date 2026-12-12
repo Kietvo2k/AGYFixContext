@@ -10,19 +10,22 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const KIT_ROOT = resolve(__dirname, '..');
 
 export const DEFAULT_POLICY = {
-  $schemaVersion: 1,
+  $schemaVersion: 2,
   enabled: true,
   layers: {
     ledger: true,
     rehydration: true,
+    deltaRehydration: true,
     goalAnchor: true,
+    duplicateReadBlocker: true,
     readBudgetGuard: false,
-    stopVerifyGate: true,
+    stopVerifyGate: false,
   },
   rehydration: {
-    maxActiveFiles: 5,
+    maxActiveFiles: 6,
     maxSnippetLinesPerFile: 55,
     maxTotalChars: 8800,
+    maxDeltaChars: 3600,
     includeActiveErrors: true,
     includePinnedGoal: true,
     ignorePathPatterns: [
@@ -50,6 +53,10 @@ export const DEFAULT_POLICY = {
       '(khong duoc|không được|bắt buộc|tuyệt đối|chỉ dùng|không sửa|giữ nguyên|ưu tiên|cấm)',
     ],
     customStandingRules: [],
+  },
+  duplicateReadBlocker: {
+    maxTrackedFiles: 40,
+    minFileBytesToBlock: 1024,
   },
   readBudgetGuard: {
     maxLineSpanPerRead: 260,

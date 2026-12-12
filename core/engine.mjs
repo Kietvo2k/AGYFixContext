@@ -1,10 +1,16 @@
 /**
- * @fileoverview Unified CompactCore state machine for all Antigravity hook lifecycle events.
+ * @fileoverview Unified CompactCore v2.0 state machine for all Antigravity hook lifecycle events.
+ * Features:
+ * - Deterministic State Ledger (PostToolUse, O(1) memory)
+ * - Delta-Only Post-Compaction Rehydration (PreInvocation, 0 tokens when checkpoint is complete)
+ * - Idempotent Duplicate-Read Blocker (PreToolUse on read_file, mtime & checkpoint-cycle safe)
+ * - Optional read_file Budget Guard & Stop Verification Gate
  * Strictly ToS-compliant: uses only official documented hook inputs/outputs.
  */
 
 import { existsSync, statSync } from 'node:fs';
-import { extname } from 'node:path';
+import { basename, extname } from 'node:path';
+import { buildDeltaRehydrationPacket } from './delta-rehydrator.mjs';
 import { updateGoalContract } from './goal-extractor.mjs';
 import { inferSurface, loadPolicy } from './policy-loader.mjs';
 import { buildRehydrationPacket } from './rehydrator.mjs';
@@ -14,29 +20,91 @@ import {
   resolveStateDir,
   saveSessionState,
 } from './state-store.mjs';
-import { recoverFirstUserPrompt, scanTranscriptTail } from './transcript-scanner.mjs';
+import {
+  readCheckpointFullText,
+  recoverFirstUserPrompt,
+  scanTranscriptTail,
+} from './transcript-scanner.mjs';
+
+const UNBOUNDED_END = 999999;
+
+function normFileKey(filePath) {
+  return String(filePath || '').replace(/\\/g, '/').toLowerCase();
+}
 
 function isIgnoredPath(filePath, ignorePatterns) {
-  const norm = String(filePath || '').replace(/\\/g, '/').toLowerCase();
+  const norm = normFileKey(filePath);
   if (!norm) return true;
   return (Array.isArray(ignorePatterns) ? ignorePatterns : []).some((p) =>
     norm.includes(String(p).toLowerCase())
   );
 }
 
+function getRequestedRange(args) {
+  const start = typeof args?.StartLine === 'number' && args.StartLine >= 1 ? Math.floor(args.StartLine) : 1;
+  const end = typeof args?.EndLine === 'number' && args.EndLine >= start ? Math.floor(args.EndLine) : UNBOUNDED_END;
+  return [start, end];
+}
+
+function isRangeCovered(ranges, [reqStart, reqEnd]) {
+  if (!Array.isArray(ranges)) return false;
+  return ranges.some(([s, e]) => s <= reqStart && e >= reqEnd);
+}
+
+function recordReadRange(state, filePath, args, stepIdx, maxTracked = 40) {
+  if (!filePath || !existsSync(filePath)) return;
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return;
+    const key = normFileKey(filePath);
+    const range = getRequestedRange(args);
+    const ledger = state.readLedger && typeof state.readLedger === 'object' ? state.readLedger : {};
+    const prev = ledger[key];
+
+    if (prev && prev.mtimeMs === st.mtimeMs && prev.checkpointStep === state.lastRehydratedCheckpointStep) {
+      if (!isRangeCovered(prev.ranges, range)) {
+        prev.ranges.push(range);
+        if (prev.ranges.length > 8) prev.ranges.shift();
+      }
+      prev.lastStepIdx = stepIdx;
+    } else {
+      ledger[key] = {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        ranges: [range],
+        checkpointStep: state.lastRehydratedCheckpointStep,
+        lastStepIdx: stepIdx,
+      };
+    }
+
+    const keys = Object.keys(ledger);
+    if (keys.length > maxTracked) {
+      keys.sort((a, b) => (ledger[a].lastStepIdx || 0) - (ledger[b].lastStepIdx || 0));
+      for (let i = 0; i < keys.length - maxTracked; i += 1) {
+        delete ledger[keys[i]];
+      }
+    }
+    state.readLedger = ledger;
+  } catch {
+    // non-fatal
+  }
+}
+
+function invalidateReadLedgerEntry(state, filePath) {
+  if (!filePath || !state.readLedger) return;
+  delete state.readLedger[normFileKey(filePath)];
+}
+
 function upsertActiveFile(state, { path: filePath, action, stepIdx, lineHint }, policy) {
   if (!filePath || isIgnoredPath(filePath, policy.rehydration.ignorePathPatterns)) return;
-  const normKey = filePath.replace(/\\/g, '/').toLowerCase();
+  const normKey = normFileKey(filePath);
   const ext = extname(normKey);
   const priorityList = policy.rehydration.priorityExtensions || [];
   if (priorityList.length > 0 && ext && !priorityList.includes(ext)) {
-    // Still allow explicit writes/edits even on uncommon extensions
     if (action === 'read_file') return;
   }
 
-  const existingIdx = state.activeFiles.findIndex(
-    (f) => f.path.replace(/\\/g, '/').toLowerCase() === normKey
-  );
+  const existingIdx = state.activeFiles.findIndex((f) => normFileKey(f.path) === normKey);
   const prev = existingIdx >= 0 ? state.activeFiles[existingIdx] : null;
   const entry = {
     path: filePath,
@@ -51,7 +119,7 @@ function upsertActiveFile(state, { path: filePath, action, stepIdx, lineHint }, 
   }
   state.activeFiles.unshift(entry);
 
-  const cap = Math.max(8, Number(policy.rehydration.maxActiveFiles || 5) * 2);
+  const cap = Math.max(8, Number(policy.rehydration.maxActiveFiles || 6) * 2);
   if (state.activeFiles.length > cap) {
     state.activeFiles.length = cap;
   }
@@ -91,7 +159,6 @@ export function handleHookEvent(eventName, payload = {}) {
   const conversationId = String(payload.conversationId || '');
   const { state, statePath } = loadSessionState(stateDir, conversationId);
 
-  // Self-heal missing primary goal after state corruption from transcript head
   if (state.recoveredFromCorruption && !state.goalContract.primaryGoal && payload.transcriptPath) {
     const recoveredPrompt = recoverFirstUserPrompt(payload.transcriptPath);
     if (recoveredPrompt) {
@@ -118,11 +185,61 @@ export function handleHookEvent(eventName, payload = {}) {
       const args = payload.toolCall?.args || {};
       output = { decision: 'allow' };
 
-      // Safe structured JSON read_file budget guard (strictly opt-in; never mutates shell strings)
-      if (policy.layers.readBudgetGuard && toolName === 'read_file') {
-        const filePath = typeof args.Path === 'string' ? args.Path : '';
+      if (toolName !== 'read_file') break;
+      const filePath = typeof args.Path === 'string' ? args.Path : '';
+      if (!filePath || !existsSync(filePath)) break;
+
+      // 1. Idempotent Duplicate-Read Blocker (v2.0 cost saver)
+      if (policy.layers.duplicateReadBlocker && state.readLedger) {
+        const key = normFileKey(filePath);
+        const rec = state.readLedger[key];
+        if (rec && rec.checkpointStep === state.lastRehydratedCheckpointStep) {
+          try {
+            const st = statSync(filePath);
+            const minBytes = Number(policy.duplicateReadBlocker?.minFileBytesToBlock ?? 1024);
+            const reqRange = getRequestedRange(args);
+            // Safety: verify no new CHECKPOINT occurred since rec was recorded
+            let staleDueToCompact = false;
+            if (payload.transcriptPath) {
+              const { latestCheckpoint } = scanTranscriptTail(payload.transcriptPath);
+              if (latestCheckpoint && latestCheckpoint.stepIndex > state.lastRehydratedCheckpointStep) {
+                staleDueToCompact = true;
+              }
+            }
+            if (
+              !staleDueToCompact &&
+              st.isFile() &&
+              st.size >= minBytes &&
+              st.mtimeMs === rec.mtimeMs &&
+              isRangeCovered(rec.ranges, reqRange)
+            ) {
+              state.duplicateReadsBlocked = Number(state.duplicateReadsBlocked || 0) + 1;
+              saveSessionState(statePath, state);
+              appendMetric(stateDir, {
+                event: 'PreToolUse',
+                action: 'duplicate_read_blocked',
+                file: filePath,
+                savedBytes: st.size,
+                range: reqRange,
+                elapsedMs: Date.now() - startedAt,
+              });
+              const rangeLabel = reqRange[1] === UNBOUNDED_END ? 'full file' : `L${reqRange[0]}-L${reqRange[1]}`;
+              output = {
+                decision: 'deny',
+                reason: `[Compact-Kit Cost Guard] '${basename(filePath)}' (${rangeLabel}) is ALREADY loaded in your current context (step #${rec.lastStepIdx}) and unchanged on disk. Reuse the content already read instead of re-reading.`,
+              };
+              break;
+            }
+          } catch {
+            // fail-open
+          }
+        }
+      }
+
+      // 2. Optional structured JSON read_file budget guard (off by default after v1 ablation)
+      if (policy.layers.readBudgetGuard) {
         const hasBounds = args.StartLine != null || args.EndLine != null;
-        if (filePath && !hasBounds && existsSync(filePath)) {
+        if (!hasBounds) {
           try {
             const st = statSync(filePath);
             const limitBytes = Number(policy.readBudgetGuard.autoCapUnboundedLargeFileBytes || 32768);
@@ -162,7 +279,11 @@ export function handleHookEvent(eventName, payload = {}) {
         const filePath = typeof args.Path === 'string' ? args.Path : '';
         const lineHint = typeof args.StartLine === 'number' ? args.StartLine : undefined;
         upsertActiveFile(state, { path: filePath, action: toolName, stepIdx, lineHint }, policy);
-        if (toolName === 'write_file' || toolName === 'edit_file') {
+
+        if (toolName === 'read_file' && !errStr && policy.layers.duplicateReadBlocker) {
+          recordReadRange(state, filePath, args, stepIdx, Number(policy.duplicateReadBlocker?.maxTrackedFiles || 40));
+        } else if (toolName === 'write_file' || toolName === 'edit_file') {
+          invalidateReadLedgerEntry(state, filePath);
           state.editsSinceLastPass += 1;
         }
       } else if (toolName === 'run_command') {
@@ -176,7 +297,6 @@ export function handleHookEvent(eventName, payload = {}) {
           });
           if (state.activeErrors.length > 5) state.activeErrors.length = 5;
         } else {
-          // Command succeeded: clear matching failure, and if verification command, clear editsSinceLastPass
           const beforeCount = state.activeErrors.length;
           state.activeErrors = state.activeErrors.filter((e) => e.command !== cmdSig);
           if (beforeCount > state.activeErrors.length || isLikelyVerificationCommand(cmdSig)) {
@@ -204,44 +324,86 @@ export function handleHookEvent(eventName, payload = {}) {
       if (policy.layers.rehydration && payload.transcriptPath) {
         const { latestCheckpoint, latestMetrics } = scanTranscriptTail(payload.transcriptPath);
         if (latestCheckpoint && latestCheckpoint.stepIndex > state.lastRehydratedCheckpointStep) {
-          const packet = buildRehydrationPacket({
-            state,
-            checkpointStep: latestCheckpoint.stepIndex,
-            ledgerPath: statePath,
-            policy,
-            policyDir,
-          });
+          // Clear readLedger on every new compaction so post-compact reads are NEVER blocked
+          state.readLedger = {};
           state.lastRehydratedCheckpointStep = latestCheckpoint.stepIndex;
-          state.rehydrationCount += 1;
-          state.phase = 'REHYDRATED';
           dirty = true;
 
-          appendMetric(stateDir, {
-            event: 'PreInvocation',
-            action: 'rehydrate_injected',
-            surface,
-            checkpointStep: latestCheckpoint.stepIndex,
-            packetChars: packet.length,
-            activeFilesCount: state.activeFiles.length,
-            activeErrorsCount: state.activeErrors.length,
-            constraintsCount: state.goalContract.constraints.length,
-            lastCacheReadTokens: latestMetrics?.cacheReadTokens ?? null,
-            elapsedMs: Date.now() - startedAt,
-          });
+          let packet = null;
+          let mode = 'full';
+          let deltaStats = null;
 
-          output = {
-            injectSteps: [
-              {
-                systemMessage: {
-                  systemMessage: packet,
-                  metadata: {
-                    source: 'agy-compact-kit',
-                    checkpointStep: String(latestCheckpoint.stepIndex),
+          if (policy.layers.deltaRehydration !== false) {
+            mode = 'delta';
+            const fullCkptText =
+              readCheckpointFullText(payload.transcriptPath, latestCheckpoint.stepIndex) ||
+              latestCheckpoint.contentPreview ||
+              '';
+            const deltaRes = buildDeltaRehydrationPacket({
+              state,
+              checkpointStep: latestCheckpoint.stepIndex,
+              checkpointText: fullCkptText,
+              ledgerPath: statePath,
+              policy,
+            });
+            packet = deltaRes.packet;
+            deltaStats = deltaRes.stats;
+          } else {
+            packet = buildRehydrationPacket({
+              state,
+              checkpointStep: latestCheckpoint.stepIndex,
+              ledgerPath: statePath,
+              policy,
+              policyDir,
+            });
+          }
+
+          if (!packet) {
+            state.deltaSkips = Number(state.deltaSkips || 0) + 1;
+            state.phase = 'TRACKING';
+            appendMetric(stateDir, {
+              event: 'PreInvocation',
+              action: 'rehydrate_skipped_complete',
+              mode,
+              surface,
+              checkpointStep: latestCheckpoint.stepIndex,
+              deltaStats,
+              elapsedMs: Date.now() - startedAt,
+            });
+            output = {};
+          } else {
+            state.rehydrationCount += 1;
+            state.phase = 'REHYDRATED';
+            appendMetric(stateDir, {
+              event: 'PreInvocation',
+              action: 'rehydrate_injected',
+              mode,
+              surface,
+              checkpointStep: latestCheckpoint.stepIndex,
+              packetChars: packet.length,
+              deltaStats,
+              activeFilesCount: state.activeFiles.length,
+              activeErrorsCount: state.activeErrors.length,
+              constraintsCount: state.goalContract.constraints.length,
+              lastCacheReadTokens: latestMetrics?.cacheReadTokens ?? null,
+              elapsedMs: Date.now() - startedAt,
+            });
+
+            output = {
+              injectSteps: [
+                {
+                  systemMessage: {
+                    systemMessage: packet,
+                    metadata: {
+                      source: 'agy-compact-kit',
+                      mode,
+                      checkpointStep: String(latestCheckpoint.stepIndex),
+                    },
                   },
                 },
-              },
-            ],
-          };
+              ],
+            };
+          }
         }
       }
 
@@ -253,7 +415,6 @@ export function handleHookEvent(eventName, payload = {}) {
       output = { decision: 'stop' };
       if (!policy.layers.stopVerifyGate) break;
 
-      // Hard infinite-loop prevention: only ever fire once when fully idle on normal completion
       const continuationActive = Boolean(payload.continuationActive);
       const fullyIdle = payload.fullyIdle !== false;
       const reason = String(payload.terminationReason || '');

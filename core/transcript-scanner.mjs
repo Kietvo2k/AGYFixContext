@@ -1,12 +1,15 @@
 /**
- * @fileoverview Tail-based scanner for Antigravity transcript.jsonl to detect new CHECKPOINT steps
- * and recover primary user goal without loading huge transcripts into memory.
+ * @fileoverview Tail-based scanner for Antigravity transcript.jsonl / transcript_full.jsonl
+ * to detect new CHECKPOINT steps, read full checkpoint text for Delta Rehydration,
+ * and recover primary user goal without loading huge transcripts into RAM.
  */
 
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const DEFAULT_TAIL_BYTES = 262144; // 256 KB
 const MAX_TAIL_BYTES = 1048576; // 1 MB
+const FULL_CKPT_TAIL_BYTES = 2097152; // 2 MB cap for transcript_full.jsonl
 
 function readTailUtf8(filePath, maxBytes) {
   const st = statSync(filePath);
@@ -45,11 +48,6 @@ function readHeadUtf8(filePath, maxBytes = 65536) {
 /**
  * Scans the tail of `transcriptPath` backwards for the newest `CHECKPOINT` entry
  * and latest token telemetry.
- * @param {string} transcriptPath
- * @returns {{
- *   latestCheckpoint: { stepIndex: number, createdAt: string, inputTokens: number, cacheReadTokens: number, outputTokens: number } | null,
- *   latestMetrics: { stepIndex: number, inputTokens: number, cacheReadTokens: number, outputTokens: number } | null
- * }}
  */
 export function scanTranscriptTail(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) {
@@ -91,6 +89,7 @@ export function scanTranscriptTail(transcriptPath) {
               inputTokens: Number(obj.input_tokens ?? 0),
               cacheReadTokens: Number(obj.cache_read_tokens ?? 0),
               outputTokens: Number(obj.output_tokens ?? 0),
+              contentPreview: String(obj.content || ''),
             };
           }
         } catch {
@@ -109,10 +108,45 @@ export function scanTranscriptTail(transcriptPath) {
 }
 
 /**
+ * Reads the untruncated text of a specific CHECKPOINT step from sibling `transcript_full.jsonl`
+ * (falling back to `transcriptPath` if `transcript_full.jsonl` is absent).
+ *
+ * @param {string} transcriptPath
+ * @param {number} checkpointStepIndex
+ * @returns {string}
+ */
+export function readCheckpointFullText(transcriptPath, checkpointStepIndex) {
+  if (!transcriptPath) return '';
+  const siblingFull = join(dirname(transcriptPath), 'transcript_full.jsonl');
+  const candidates = existsSync(siblingFull) ? [siblingFull, transcriptPath] : [transcriptPath];
+
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const { text } = readTailUtf8(filePath, FULL_CKPT_TAIL_BYTES);
+      const lines = text.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i].trim();
+        if (!line || !line.includes('"CHECKPOINT"')) continue;
+        try {
+          const obj = JSON.parse(line);
+          if (obj.type === 'CHECKPOINT' && Number(obj.step_index) === Number(checkpointStepIndex)) {
+            return String(obj.content || '');
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    } catch {
+      // try fallback
+    }
+  }
+  return '';
+}
+
+/**
  * Recovers the earliest substantive user prompt from the head of `transcriptPath`
  * (used when rebuilding state after corruption).
- * @param {string} transcriptPath
- * @returns {string}
  */
 export function recoverFirstUserPrompt(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return '';
