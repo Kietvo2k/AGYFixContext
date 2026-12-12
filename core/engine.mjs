@@ -27,6 +27,7 @@ import {
 } from './transcript-scanner.mjs';
 
 const UNBOUNDED_END = 999999;
+const SAFE_UNTRUNCATED_READ_BYTES = 40960; // Below agy's 46,080-byte per-read truncation cap
 
 function normFileKey(filePath) {
   return String(filePath || '').replace(/\\/g, '/').toLowerCase();
@@ -56,8 +57,13 @@ function recordReadRange(state, filePath, args, stepIdx, maxTracked = 40) {
   try {
     const st = statSync(filePath);
     if (!st.isFile()) return;
-    const key = normFileKey(filePath);
     const range = getRequestedRange(args);
+    // CRITICAL: Never mark an unbounded read as covering the full file if file size
+    // approaches agy's 46,080-byte per-read truncation limit (prevents false-positive blocks on tail reads).
+    if (range[1] === UNBOUNDED_END && st.size > SAFE_UNTRUNCATED_READ_BYTES) {
+      return;
+    }
+    const key = normFileKey(filePath);
     const ledger = state.readLedger && typeof state.readLedger === 'object' ? state.readLedger : {};
     const prev = ledger[key];
 

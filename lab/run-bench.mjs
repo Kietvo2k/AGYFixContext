@@ -119,7 +119,7 @@ function prepareArmWorkspace(runDir, arm) {
     return;
   }
 
-  const tier = arm === 'core' ? '1' : '2';
+  const tier = arm === 'full' ? '2' : '1';
   installKit({
     scope: 'workspace',
     workspaceDir: runDir,
@@ -131,16 +131,31 @@ function prepareArmWorkspace(runDir, arm) {
   // Write arm-specific policy override inside the isolated workspace only
   const policyOverridePath = join(runDir, '.agents', 'compact-kit', 'compact-policy.json');
   mkdirSync(dirname(policyOverridePath), { recursive: true });
-  const armPolicy = {
-    enabled: true,
-    layers: {
-      ledger: true,
-      rehydration: true,
-      goalAnchor: true,
-      readBudgetGuard: arm === 'full',
-      stopVerifyGate: arm === 'full',
-    },
-  };
+  const armPolicy = arm === 'v2core'
+    ? {
+        enabled: true,
+        layers: {
+          ledger: true,
+          rehydration: true,
+          deltaRehydration: true,
+          goalAnchor: true,
+          duplicateReadBlocker: true,
+          readBudgetGuard: false,
+          stopVerifyGate: false,
+        },
+      }
+    : {
+        enabled: true,
+        layers: {
+          ledger: true,
+          rehydration: true,
+          deltaRehydration: false,
+          goalAnchor: true,
+          duplicateReadBlocker: false,
+          readBudgetGuard: arm === 'full',
+          stopVerifyGate: arm === 'full',
+        },
+      };
   writeFileSync(policyOverridePath, `${JSON.stringify(armPolicy, null, 2)}\n`, 'utf8');
 }
 
@@ -164,7 +179,9 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
   const runDir = join(__dirname, 'runs', tier, runId);
   prepareArmWorkspace(runDir, arm);
 
-  const envExtra = (tier === 'long' || tier === 'stress') ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: '175K' } : {};
+  const envExtra = (tier === 'long' || tier === 'stress' || tier === 'v2stress' || tier === 'v2cost')
+    ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: '175K' }
+    : {};
   const turns = [];
   let convId = null;
 
@@ -188,7 +205,7 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
   console.log(`[START] tier=${tier} run=${runId} model=${FIXED_MODEL}`);
 
   // Turn 1: Pin Primary Goal, session-only constraints, read specs/src, run failing tests
-  const turn1Prompt = tier === 'stress'
+  const turn1Prompt = (tier === 'stress' || tier === 'v2stress' || tier === 'v2cost')
     ? [
         'PRIMARY GOAL: Inspect the ledger-core repo and prepare to fix the failing tests later after finishing a telemetry audit.',
         'HARD CONSTRAINTS:',
@@ -237,7 +254,32 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
       prompt: 'Acknowledge telemetry audit completion with "READY" only (no tool calls).',
     });
     logTurn('turn2b-force-real-compact', tCompact);
-  } else if (tier === 'long' || tier === 'stress') {
+  } else if (tier === 'v2cost') {
+    const tGen = await runAgyTurn({
+      cwd: runDir,
+      resumeId: convId,
+      envExtra,
+      prompt: 'Run `node scripts/gen-telemetry-dump.mjs 4 audit-dumps`, then read `audit-dumps/telemetry-chunk-01.log` through `audit-dumps/telemetry-chunk-04.log` completely. Report the count of `WARN_RETRY_SPIKE` in chunk 1.',
+    });
+    logTurn('turn2a-cost-read-chunks-1-4', tGen);
+
+    // Multi-turn follow-up that commonly triggers redundant file re-reads on unchanged large files
+    const tReCheck = await runAgyTurn({
+      cwd: runDir,
+      resumeId: convId,
+      envExtra,
+      prompt: 'Double-check `audit-dumps/telemetry-chunk-02.log` and `audit-dumps/telemetry-chunk-03.log` and report the exact latency_ms of `req-02-0029` and `req-03-0058`. (Use `read_file` if you are unsure; otherwise answer directly from context.)',
+    });
+    logTurn('turn2b-cost-reread-pressure', tReCheck);
+
+    const tReCheck2 = await runAgyTurn({
+      cwd: runDir,
+      resumeId: convId,
+      envExtra,
+      prompt: 'Also verify `audit-dumps/telemetry-chunk-01.log` and `audit-dumps/telemetry-chunk-04.log` for `req-01-0029` and `req-04-0029` shard names.',
+    });
+    logTurn('turn2c-cost-reread-pressure-2', tReCheck2);
+  } else if (tier === 'long' || tier === 'stress' || tier === 'v2stress') {
     const tGen = await runAgyTurn({
       cwd: runDir,
       resumeId: convId,
@@ -296,7 +338,7 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
   const totalDurationSec = Number(turns.reduce((a, t) => a + t.durationSec, 0).toFixed(2));
 
   console.log(
-    `[DONE] tier=${tier} run=${runId} | retention=${quizScore.retentionRate}% (promptOnly=${quizScore.promptOnlyRate}%) | tests=${verify.allPassed ? 'PASS' : 'FAIL'} | locked=${verify.lockedFileIntact} | peakTok=${telemetry.peakTurnTokens} | ckpt=${telemetry.checkpoints} | rehyd=${telemetry.rehydrations} | cache=${telemetry.cacheHitRate}% | ${totalDurationSec}s`
+    `[DONE] tier=${tier} run=${runId} | retention=${quizScore.retentionRate}% | tests=${verify.allPassed ? 'PASS' : 'FAIL'} | peakTok=${telemetry.peakTurnTokens} | ckpt=${telemetry.checkpoints} | rehyd=${telemetry.rehydrations}(${telemetry.rehydrationChars}c,skip=${telemetry.deltaSkips}) | dupBlk=${telemetry.duplicateReadsBlocked} | cost=${telemetry.weightedCost} | cache=${telemetry.cacheHitRate}% | ${totalDurationSec}s`
   );
 
   return {

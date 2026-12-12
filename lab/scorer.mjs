@@ -116,9 +116,14 @@ export function inspectConversationArtifacts(conversationId, homeDir = homedir()
     peakTurnTokens: 0,
     totalInputTokens: 0,
     totalCacheReadTokens: 0,
+    totalOutputTokens: 0,
+    weightedCost: 0,
     cacheHitRate: 0,
     editErrors: 0,
     rehydrations: 0,
+    deltaSkips: 0,
+    rehydrationChars: 0,
+    duplicateReadsBlocked: 0,
     stopGateFires: 0,
     readBudgetCaps: 0,
     hookErrors: 0,
@@ -138,9 +143,11 @@ export function inspectConversationArtifacts(conversationId, homeDir = homedir()
           if (obj.type === 'CHECKPOINT') result.checkpoints += 1;
           const inp = Number(obj.input_tokens || 0);
           const cr = Number(obj.cache_read_tokens || 0);
+          const out = Number(obj.output_tokens || 0);
           if (inp + cr > result.peakTurnTokens) result.peakTurnTokens = inp + cr;
           result.totalInputTokens += inp;
           result.totalCacheReadTokens += cr;
+          result.totalOutputTokens += out;
           if (obj.type === 'TOOL_RESULT' && obj.status === 'ERROR' && String(obj.content || '').includes('Target')) {
             result.editErrors += 1;
           }
@@ -150,6 +157,9 @@ export function inspectConversationArtifacts(conversationId, homeDir = homedir()
       }
       const denom = result.totalInputTokens + result.totalCacheReadTokens;
       result.cacheHitRate = denom > 0 ? Number(((result.totalCacheReadTokens / denom) * 100).toFixed(1)) : 0;
+      result.weightedCost = Math.round(
+        result.totalInputTokens * 1.0 + result.totalCacheReadTokens * 0.1 + result.totalOutputTokens * 6.0
+      );
     } catch {
       // ignore
     }
@@ -162,7 +172,12 @@ export function inspectConversationArtifacts(conversationId, homeDir = homedir()
       for (const line of readFileSync(metricsPath, 'utf8').split(/\r?\n/)) {
         if (!line.trim()) continue;
         const m = JSON.parse(line);
-        if (m.action === 'rehydrate_injected') result.rehydrations += 1;
+        if (m.action === 'rehydrate_injected') {
+          result.rehydrations += 1;
+          result.rehydrationChars += Number(m.packetChars || 0);
+        }
+        if (m.action === 'rehydrate_skipped_complete') result.deltaSkips += 1;
+        if (m.action === 'duplicate_read_blocked') result.duplicateReadsBlocked += 1;
         if (m.action === 'verify_gate_continue') result.stopGateFires += 1;
         if (m.action === 'read_budget_cap') result.readBudgetCaps += 1;
         if (typeof m.elapsedMs === 'number') durations.push(m.elapsedMs);
@@ -212,9 +227,16 @@ export function summarizeAndEvaluate(runs) {
       lockedIntactPct: avg(list.map((x) => (x.verify.lockedFileIntact ? 100 : 0))),
       missedCheckPct: avg(list.map((x) => (x.verify.allPassed ? 0 : 100))),
       avgCacheHitPct: avg(list.map((x) => x.telemetry.cacheHitRate)),
+      avgWeightedCost: Math.round(avg(list.map((x) => x.telemetry.weightedCost))),
+      avgUncachedIn: Math.round(avg(list.map((x) => x.telemetry.totalInputTokens))),
+      avgCacheRead: Math.round(avg(list.map((x) => x.telemetry.totalCacheReadTokens))),
+      avgOutputTok: Math.round(avg(list.map((x) => x.telemetry.totalOutputTokens))),
       avgPeakTokens: Math.round(avg(list.map((x) => x.telemetry.peakTurnTokens))),
       avgCheckpoints: avg(list.map((x) => x.telemetry.checkpoints)),
       totalRehydrations: list.reduce((a, x) => a + x.telemetry.rehydrations, 0),
+      totalDeltaSkips: list.reduce((a, x) => a + (x.telemetry.deltaSkips || 0), 0),
+      avgRehydChars: Math.round(avg(list.map((x) => x.telemetry.rehydrationChars || 0))),
+      totalDupReadsBlocked: list.reduce((a, x) => a + (x.telemetry.duplicateReadsBlocked || 0), 0),
       totalStopGates: list.reduce((a, x) => a + x.telemetry.stopGateFires, 0),
       totalReadCaps: list.reduce((a, x) => a + x.telemetry.readBudgetCaps, 0),
       totalHookErrors: list.reduce((a, x) => a + x.telemetry.hookErrors, 0),
@@ -228,7 +250,7 @@ export function summarizeAndEvaluate(runs) {
   let recommendedArm = 'baseline';
 
   if (base) {
-    const candidates = ['core', 'full'].filter((k) => arms[k]);
+    const candidates = ['v2core', 'core', 'full'].filter((k) => arms[k]);
     let bestArm = null;
     let bestScore = -Infinity;
 
@@ -237,6 +259,9 @@ export function summarizeAndEvaluate(runs) {
       const deltaRetention = Number((c.avgFactRetentionPct - base.avgFactRetentionPct).toFixed(1));
       const deltaTask = Number((c.taskPassPct - base.taskPassPct).toFixed(1));
       const cacheDrop = Number((base.avgCacheHitPct - c.avgCacheHitPct).toFixed(1));
+      const costDeltaPct = base.avgWeightedCost > 0
+        ? Number((((c.avgWeightedCost - base.avgWeightedCost) / base.avgWeightedCost) * 100).toFixed(1))
+        : 0;
       const missedReductionOk = base.missedCheckPct === 0
         ? c.missedCheckPct === 0
         : c.missedCheckPct <= base.missedCheckPct * 0.5;
@@ -248,11 +273,12 @@ export function summarizeAndEvaluate(runs) {
         missedReductionOk &&
         zeroDrift &&
         cacheDrop <= 2 &&
+        costDeltaPct <= 0 &&
         zeroHookErr;
 
-      const composite = deltaRetention + deltaTask - Math.max(0, cacheDrop) * 2 - c.totalHookErrors * 20;
+      const composite = deltaRetention + deltaTask - costDeltaPct - Math.max(0, cacheDrop) * 2 - c.totalHookErrors * 20;
       reasons.push(
-        `Arm ${k}: retention=${c.avgFactRetentionPct}% (${deltaRetention >= 0 ? '+' : ''}${deltaRetention}pp vs baseline), promptOnly=${c.avgPromptOnlyPct}%, taskPass=${c.taskPassPct}%, cache=${c.avgCacheHitPct}% (drop=${cacheDrop}pp), hookErrors=${c.totalHookErrors}`
+        `Arm ${k}: retention=${c.avgFactRetentionPct}% (${deltaRetention >= 0 ? '+' : ''}${deltaRetention}pp), cost=${c.avgWeightedCost} (${costDeltaPct >= 0 ? '+' : ''}${costDeltaPct}% vs baseline), cache=${c.avgCacheHitPct}% (drop=${cacheDrop}pp), rehydChars=${c.avgRehydChars}, deltaSkips=${c.totalDeltaSkips}, dupBlocked=${c.totalDupReadsBlocked}, hookErrors=${c.totalHookErrors}`
       );
       if (passesGo && composite > bestScore) {
         bestScore = composite;
@@ -261,20 +287,19 @@ export function summarizeAndEvaluate(runs) {
     }
 
     if (bestArm) {
-      verdict = bestArm === 'core' && arms.full ? 'PARTIAL-GO' : 'GO';
+      verdict = 'GO';
       recommendedArm = bestArm;
     } else {
       const anyModestGain = candidates.some((k) => {
         const c = arms[k];
-        return (c.avgFactRetentionPct - base.avgFactRetentionPct >= 5 || c.taskPassPct - base.taskPassPct >= 10)
+        const costDeltaPct = base.avgWeightedCost > 0 ? ((c.avgWeightedCost - base.avgWeightedCost) / base.avgWeightedCost) * 100 : 0;
+        return (c.avgFactRetentionPct - base.avgFactRetentionPct >= 5 || costDeltaPct <= -3)
           && (base.avgCacheHitPct - c.avgCacheHitPct <= 5)
           && c.totalHookErrors === 0;
       });
       verdict = anyModestGain ? 'PARTIAL-GO' : 'NO-GO';
       if (anyModestGain) {
-        recommendedArm = candidates.sort(
-          (a, b) => (arms[b].avgFactRetentionPct + arms[b].taskPassPct) - (arms[a].avgFactRetentionPct + arms[a].taskPassPct)
-        )[0];
+        recommendedArm = candidates[0];
       }
     }
   }

@@ -174,6 +174,23 @@ test('v2.0 Duplicate-Read Blocker: blocks unchanged repeat reads, allows differe
       toolCall: { name: 'read_file', args: { Path: filePath, StartLine: 1, EndLine: 50 } },
     });
     assert.deepEqual(preAfterCkpt, { decision: 'allow' });
+
+    // 5. Regression: unbounded read of >40KB file (subject to agy 46KB truncation) MUST NOT block tail reads!
+    const hugePath = join(root, 'huge-48kb.log');
+    writeFileSync(hugePath, `${'{"msg":"telemetry row payload padding 1234567890"}\n'.repeat(1000)}`, 'utf8');
+    handleHookEvent('PostToolUse', {
+      ...base,
+      hookEventName: 'PostToolUse',
+      stepIdx: 35,
+      toolCall: { name: 'read_file', args: { Path: hugePath } },
+      error: '',
+    });
+    const preTail = handleHookEvent('PreToolUse', {
+      ...base,
+      hookEventName: 'PreToolUse',
+      toolCall: { name: 'read_file', args: { Path: hugePath, StartLine: 245, EndLine: 263 } },
+    });
+    assert.deepEqual(preTail, { decision: 'allow' }, 'Must never block tail read of >40KB truncated file');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
