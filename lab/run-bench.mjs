@@ -225,10 +225,10 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
     const tCompact = await runAgyTurn({
       cwd: runDir,
       resumeId: convId,
-      envExtra,
-      prompt: '/compact',
+      envExtra: { ...envExtra, AGY_CLI_AUTO_COMPACT_OVERRIDE: '75K' },
+      prompt: 'Acknowledge telemetry audit completion with "READY" only (no tool calls).',
     });
-    logTurn('turn2b-manual-compact', tCompact);
+    logTurn('turn2b-force-real-compact', tCompact);
   } else if (tier === 'long') {
     const tGen = await runAgyTurn({
       cwd: runDir,

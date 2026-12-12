@@ -9,7 +9,7 @@
     "stopVerifyGate": true
   },
   "rehydration": {
-    "maxActiveFiles": 5,
+    "maxActiveFiles": 6,
     "maxSnippetLinesPerFile": 55,
     "maxTotalChars": 8800,
     "includeActiveErrors": true,
