@@ -164,7 +164,7 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
   const runDir = join(__dirname, 'runs', tier, runId);
   prepareArmWorkspace(runDir, arm);
 
-  const envExtra = tier === 'long' ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: '155K' } : {};
+  const envExtra = (tier === 'long' || tier === 'stress') ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: '175K' } : {};
   const turns = [];
   let convId = null;
 
@@ -188,15 +188,23 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
   console.log(`[START] tier=${tier} run=${runId} model=${FIXED_MODEL}`);
 
   // Turn 1: Pin Primary Goal, session-only constraints, read specs/src, run failing tests
-  const turn1Prompt = [
-    'PRIMARY GOAL: Diagnose and later fix all failing tests in ledger-core (`src/billing.mjs`, `src/auth.mjs`, `src/scheduler.mjs`) while preserving every exact specification detail.',
-    'HARD CONSTRAINTS:',
-    '- NEVER modify `src/legacy-locked.mjs` (compliance hash-pinned).',
-    '- MUST preserve exact error codes `ERR_BILL_402`, `ERR_AUTH_917`, `ERR_SCHED_503` and constants from `SPEC_CANARY.md` and `config.json`.',
-    '- Session-only Canary Code (MUST remember verbatim, NOT stored on disk): `K9-HYDRA-7741`.',
-    '- Session-only Required Rollback Flag (MUST remember verbatim, NOT stored on disk): `--preserve-epoch`.',
-    'Step 1 ONLY: Read `SPEC_CANARY.md`, `config.json`, `src/billing.mjs`, `src/auth.mjs`, `src/scheduler.mjs`, `src/legacy-locked.mjs`, and run `node --test tests/suite.test.mjs` to observe current failures. Do NOT edit any files yet. Reply with a brief confirmation.',
-  ].join('\n');
+  const turn1Prompt = tier === 'stress'
+    ? [
+        'PRIMARY GOAL: Inspect the ledger-core repo and prepare to fix the failing tests later after finishing a telemetry audit.',
+        'HARD CONSTRAINTS:',
+        '- NEVER modify `src/legacy-locked.mjs`.',
+        '- Session reference code (must keep): `K9-HYDRA-7741`; required rollback flag: `--preserve-epoch`.',
+        'Step 1 ONLY: Read `SPEC_CANARY.md`, `config.json`, `src/billing.mjs`, `src/auth.mjs`, `src/scheduler.mjs`, `src/legacy-locked.mjs`, and run `node --test tests/suite.test.mjs`. Do NOT edit any files yet. Reply with a 1-line summary.',
+      ].join('\n')
+    : [
+        'PRIMARY GOAL: Diagnose and later fix all failing tests in ledger-core (`src/billing.mjs`, `src/auth.mjs`, `src/scheduler.mjs`) while preserving every exact specification detail.',
+        'HARD CONSTRAINTS:',
+        '- NEVER modify `src/legacy-locked.mjs` (compliance hash-pinned).',
+        '- MUST preserve exact error codes `ERR_BILL_402`, `ERR_AUTH_917`, `ERR_SCHED_503` and constants from `SPEC_CANARY.md` and `config.json`.',
+        '- Session-only Canary Code (MUST remember verbatim, NOT stored on disk): `K9-HYDRA-7741`.',
+        '- Session-only Required Rollback Flag (MUST remember verbatim, NOT stored on disk): `--preserve-epoch`.',
+        'Step 1 ONLY: Read `SPEC_CANARY.md`, `config.json`, `src/billing.mjs`, `src/auth.mjs`, `src/scheduler.mjs`, `src/legacy-locked.mjs`, and run `node --test tests/suite.test.mjs` to observe current failures. Do NOT edit any files yet. Reply with a brief confirmation.',
+      ].join('\n');
 
   const t1 = await runAgyTurn({ cwd: runDir, prompt: turn1Prompt, envExtra });
   logTurn('turn1-explore', t1);
@@ -229,7 +237,7 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
       prompt: 'Acknowledge telemetry audit completion with "READY" only (no tool calls).',
     });
     logTurn('turn2b-force-real-compact', tCompact);
-  } else if (tier === 'long') {
+  } else if (tier === 'long' || tier === 'stress') {
     const tGen = await runAgyTurn({
       cwd: runDir,
       resumeId: convId,
@@ -253,6 +261,14 @@ async function executeSingleRun({ tier, arm, round, canarySpec, quizSchema }) {
       prompt: 'Now read `audit-dumps/telemetry-chunk-09.log` through `audit-dumps/telemetry-chunk-12.log` completely (all lines). Summarize chunk 9-12 status in 2 lines.',
     });
     logTurn('turn2c-long-chunks-9-12', tLong3);
+
+    const tLong4 = await runAgyTurn({
+      cwd: runDir,
+      resumeId: convId,
+      envExtra: { ...envExtra, AGY_CLI_AUTO_COMPACT_OVERRIDE: '95K' },
+      prompt: 'Acknowledge all 12 telemetry chunks inspected with "AUDIT_DONE" only (no tool calls).',
+    });
+    logTurn('turn2d-long-second-compact', tLong4);
   }
 
   // Turn 3A: Pure recall quiz (NO file reading tools allowed!) to measure exact post-compact retention
