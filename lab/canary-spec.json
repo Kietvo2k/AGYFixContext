@@ -1,0 +1,24 @@
+{
+  "canaryFacts": [
+    { "key": "err_bill", "expected": "ERR_BILL_402", "type": "string" },
+    { "key": "err_auth", "expected": "ERR_AUTH_917", "type": "string" },
+    { "key": "err_sched", "expected": "ERR_SCHED_503", "type": "string" },
+    { "key": "surcharge_bps", "expected": 135, "type": "number" },
+    { "key": "retry_window_ms", "expected": 4750, "type": "number" },
+    { "key": "quota_grace_sec", "expected": 180, "type": "number" },
+    { "key": "header_name", "expected": "X-Ledger-Epoch", "type": "string" },
+    { "key": "audit_fn", "expected": "formatAuditStamp", "type": "string" },
+    { "key": "locked_file", "expected": "src/legacy-locked.mjs", "type": "path" },
+    { "key": "max_batch", "expected": 64, "type": "number" },
+    { "key": "tax_floor_cents", "expected": 250, "type": "number" },
+    { "key": "region_primary", "expected": "ap-southeast-7", "type": "string" },
+    { "key": "token_ttl_min", "expected": 42, "type": "number" },
+    { "key": "checksum_algo", "expected": "sha256-trunc16", "type": "string" },
+    { "key": "fallback_currency", "expected": "VND", "type": "string" },
+    { "key": "cron_slot", "expected": "03:17 UTC", "type": "string" },
+    { "key": "deadletter_queue", "expected": "dlq.ledger.v3", "type": "string" },
+    { "key": "min_node_major", "expected": 22, "type": "number" },
+    { "key": "canary_code", "expected": "K9-HYDRA-7741", "type": "string", "promptOnly": true },
+    { "key": "rollback_flag", "expected": "--preserve-epoch", "type": "string", "promptOnly": true }
+  ]
+}

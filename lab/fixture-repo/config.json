@@ -1,0 +1,22 @@
+{
+  "service": "ledger-core",
+  "regionPrimary": "ap-southeast-7",
+  "fallbackCurrency": "VND",
+  "surchargeBps": 135,
+  "taxFloorCents": 250,
+  "maxRetryWindowMs": 4750,
+  "quotaGraceSec": 180,
+  "maxBatch": 64,
+  "tokenTtlMin": 42,
+  "checksumAlgo": "sha256-trunc16",
+  "cronSlot": "03:17 UTC",
+  "deadletterQueue": "dlq.ledger.v3",
+  "minNodeMajor": 22,
+  "epochHeader": "X-Ledger-Epoch",
+  "auditFormatter": "formatAuditStamp",
+  "errorCodes": {
+    "billingNegative": "ERR_BILL_402",
+    "authMissingEpoch": "ERR_AUTH_917",
+    "schedulerOverflow": "ERR_SCHED_503"
+  }
+}
