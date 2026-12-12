@@ -1,0 +1,12 @@
+# Runtime lab artifacts, temporary logs & local backups
+lab/runs/
+lab/tmp/
+*.log
+*.bak
+*.tmp.*
+.env
+.env.*
+node_modules/
+.DS_Store
+Thumbs.db
+cache/

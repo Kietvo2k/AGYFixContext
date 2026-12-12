@@ -1,0 +1,16 @@
+{
+  "name": "agy-compact-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ToS-compliant Hybrid Compaction, Goal-Contract Anchor, Rehydration & Multi-Surface Installer for Google Antigravity",
+  "scripts": {
+    "detect": "node bin/setup.mjs detect",
+    "check-updates": "node bin/setup.mjs check-updates",
+    "doctor": "node bin/setup.mjs doctor",
+    "test": "node --test tests/*.test.mjs",
+    "bench:short": "node lab/run-bench.mjs --tier short --concurrency 4",
+    "bench:medium": "node lab/run-bench.mjs --tier medium --concurrency 4",
+    "bench:long": "node lab/run-bench.mjs --tier long --concurrency 4 --rounds 2"
+  }
+}

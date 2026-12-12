@@ -1,0 +1,74 @@
+{
+  "$schemaVersion": 1,
+  "enabled": true,
+  "layers": {
+    "ledger": true,
+    "rehydration": true,
+    "goalAnchor": true,
+    "readBudgetGuard": false,
+    "stopVerifyGate": true
+  },
+  "rehydration": {
+    "maxActiveFiles": 5,
+    "maxSnippetLinesPerFile": 55,
+    "maxTotalChars": 8800,
+    "includeActiveErrors": true,
+    "includePinnedGoal": true,
+    "ignorePathPatterns": [
+      "node_modules/",
+      ".git/",
+      "package-lock.json",
+      "yarn.lock",
+      "pnpm-lock.yaml",
+      "dist/",
+      "build/",
+      ".next/"
+    ],
+    "priorityExtensions": [
+      ".ts",
+      ".tsx",
+      ".js",
+      ".jsx",
+      ".mjs",
+      ".cjs",
+      ".py",
+      ".go",
+      ".rs",
+      ".json",
+      ".md",
+      ".sql"
+    ]
+  },
+  "goalAnchor": {
+    "enabled": true,
+    "maxPrimaryGoalChars": 900,
+    "maxConstraints": 10,
+    "maxConstraintChars": 240,
+    "pinPatterns": [
+      "\\b(must|never|do not|don't|only|forbidden|strictly|required|cannot|immutable|preserve|exact)\\b",
+      "(khong duoc|không được|bắt buộc|tuyệt đối|chỉ dùng|không sửa|giữ nguyên|ưu tiên|cấm)"
+    ],
+    "customStandingRules": []
+  },
+  "readBudgetGuard": {
+    "maxLineSpanPerRead": 260,
+    "autoCapUnboundedLargeFileBytes": 32768,
+    "defaultWindowLines": 220
+  },
+  "stopVerifyGate": {
+    "maxContinuationsPerTurn": 1,
+    "requireRetestAfterEditWhenErrorsOpen": true,
+    "minEditsBeforeCheck": 1
+  },
+  "circuitBreaker": {
+    "maxConsecutiveErrors": 3,
+    "cooldownMinutes": 30,
+    "hookTimeoutMs": 3500
+  },
+  "surfaceOverrides": {
+    "cli": { "enabled": true },
+    "hub": { "enabled": true },
+    "ide": { "enabled": true },
+    "vscode": { "enabled": true }
+  }
+}
