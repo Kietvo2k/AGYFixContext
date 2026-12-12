@@ -162,24 +162,35 @@ export function buildDeltaRehydrationPacket({
 
   const sections = [];
 
-  // 1. Missing constraints (and custom standing rules)
-  const missingConstraints = [];
+  // 1. Missing Primary Goal & Pinned Constraints (and custom standing rules)
+  const missingGoalLines = [];
   if (policy.rehydration?.includePinnedGoal !== false) {
+    const primaryGoal = String(state.goalContract?.primaryGoal || '').trim();
+    if (primaryGoal) {
+      const goalProbe = primaryGoal.slice(0, 40).toLowerCase();
+      if (!ckptLower.includes(goalProbe)) {
+        const goalWords = primaryGoal.toLowerCase().split(/\W+/).filter((w) => w.length >= 4);
+        const hitRatio = goalWords.length > 0
+          ? goalWords.filter((w) => ckptLower.includes(w)).length / goalWords.length
+          : 0;
+        if (hitRatio < 0.6) {
+          missingGoalLines.push(`- Primary Goal: ${primaryGoal}`);
+        }
+      }
+    }
     for (const c of state.goalContract?.constraints || []) {
       if (!isConstraintCovered(c, ckptLower)) {
-        missingConstraints.push(c);
+        missingGoalLines.push(`- ${c}`);
       }
     }
     for (const r of policy.goalAnchor?.customStandingRules || []) {
       if (!isConstraintCovered(r, ckptLower)) {
-        missingConstraints.push(r);
+        missingGoalLines.push(`- ${r}`);
       }
     }
   }
-  if (missingConstraints.length > 0) {
-    sections.push(
-      `## Missing Pinned Constraints\n${missingConstraints.map((c) => `- ${c}`).join('\n')}`
-    );
+  if (missingGoalLines.length > 0) {
+    sections.push(`## Missing Pinned Goal & Constraints\n${missingGoalLines.join('\n')}`);
   }
 
   // 2. Missing active unresolved errors
@@ -226,7 +237,7 @@ export function buildDeltaRehydrationPacket({
   }
 
   const stats = {
-    missingConstraintsCount: missingConstraints.length,
+    missingConstraintsCount: missingGoalLines.length,
     missingErrorsCount: missingErrors.length,
     missingFileBlocksCount: fileBlocks.length,
     checkpointTextLen: checkpointText.length,

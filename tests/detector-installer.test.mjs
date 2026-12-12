@@ -45,11 +45,13 @@ test('Safe Installer: preserves existing orca-status hook, writes UTF-8 no-BOM, 
     });
     assert.equal(installed.tier, 2);
 
-    // Verify UTF-8 no BOM & orca-status preserved
+    // Verify UTF-8 no BOM, Zero-Tax Short Mode (no rule installed at Tier 2), & orca-status preserved
     const hooksBuf = readFileSync(hooksPath);
     assert.equal(hooksBuf[0] === 0xef && hooksBuf[1] === 0xbb && hooksBuf[2] === 0xbf, false, 'hooks.json must not have BOM');
+    assert.equal(existsSync(installed.targets.rulePath), false, 'Tier 2 must NOT install always_on rule (Zero-Tax Short Mode)');
     const merged = JSON.parse(hooksBuf.toString('utf8'));
     assert.deepEqual(merged['orca-status'], originalHooks['orca-status']);
+    assert.ok(merged['agy-compact-kit'].PreToolUse);
     assert.ok(merged['agy-compact-kit'].PreInvocation);
     assert.ok(merged['agy-compact-kit'].Stop);
 

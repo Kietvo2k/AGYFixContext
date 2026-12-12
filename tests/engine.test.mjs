@@ -114,6 +114,10 @@ test('CompactCore: pins Goal Contract, tracks active files/errors, and injects o
 
 test('Stop Verification Gate: fires at most once when errors remain after edits, never loops on continuationActive', () => {
   const { root, artDir, transcriptPath, sampleFile } = makeTempEnv();
+  const prevEnv = process.env.AGY_COMPACT_POLICY_PATH;
+  const customPolicyPath = join(root, 'policy-stop.json');
+  writeFileSync(customPolicyPath, JSON.stringify({ layers: { stopVerifyGate: true } }), 'utf8');
+  process.env.AGY_COMPACT_POLICY_PATH = customPolicyPath;
   try {
     const base = {
       conversationId: 'conv-stop',
@@ -176,6 +180,8 @@ test('Stop Verification Gate: fires at most once when errors remain after edits,
     });
     assert.equal(stopAfterPass.decision, 'stop');
   } finally {
+    if (prevEnv === undefined) delete process.env.AGY_COMPACT_POLICY_PATH;
+    else process.env.AGY_COMPACT_POLICY_PATH = prevEnv;
     rmSync(root, { recursive: true, force: true });
   }
 });
